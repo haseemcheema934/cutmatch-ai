@@ -187,9 +187,11 @@ export default function ScanPage() {
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.error || 'Analysis failed. Please try again.');
+        setError(
+          data.error || `Face scan request failed with status ${res.status}.`
+        );
         if (res.status === 429 && data.dailyScansUsed != null) {
           setQuota({ used: data.dailyScansUsed, limit: data.dailyLimit || 10 });
         }
@@ -200,8 +202,12 @@ export default function ScanPage() {
       if (data.quota) {
         setQuota(data.quota);
       }
-    } catch {
-      setError('Network error during AI analysis. Please try again.');
+    } catch (err) {
+      setError(
+        err?.message
+          ? `Network error during AI analysis: ${err.message}`
+          : 'Network error during AI analysis. Please try again.'
+      );
     } finally {
       setAnalyzing(false);
     }
@@ -494,7 +500,7 @@ export default function ScanPage() {
               className="flex items-start gap-2.5 rounded-xl border border-red-500/35 bg-red-500/10 p-3.5 text-sm text-red-200"
             >
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-              <span>{error}</span>
+              <span className="min-w-0 break-words">{error}</span>
             </div>
           )}
 

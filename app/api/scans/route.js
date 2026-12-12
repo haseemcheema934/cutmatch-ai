@@ -3,12 +3,12 @@ import connectDB from '@/lib/db';
 import Scan from '@/models/Scan';
 import { getCurrentUser } from '@/lib/auth';
 import { ScanCreateSchema, FACE_SHAPES } from '@/lib/validators';
-import { uploadScanImage } from '@/lib/cloudinary';
+import { uploadImage } from '@/lib/cloudinary';
 import { analyzeFaceAndGrooming } from '@/lib/ai';
 
 const DAILY_SCAN_LIMIT = 10;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
-const ALLOWED_MIME_REGEX = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/;
+const ALLOWED_MIME_REGEX = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([\s\S]+)$/i;
 
 function getUtcStartOfToday() {
   const now = new Date();
@@ -18,6 +18,35 @@ function getUtcStartOfToday() {
 
 function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function sanitizeErrorDetail(err) {
+  const raw = err?.message || String(err || 'Unknown error');
+  return raw.replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]');
+}
+
+function toSafeOptionalNumber(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+function sanitizeRatiosInput(ratios) {
+  if (!ratios || typeof ratios !== 'object') {
+    return {
+      forehead: null,
+      cheekbone: null,
+      jaw: null,
+      lengthToWidth: null,
+    };
+  }
+  return {
+    forehead: toSafeOptionalNumber(ratios.forehead),
+    cheekbone: toSafeOptionalNumber(ratios.cheekbone),
+    jaw: toSafeOptionalNumber(ratios.jaw),
+    lengthToWidth: toSafeOptionalNumber(ratios.lengthToWidth),
+  };
 }
 
 function serializeScan(doc) {
@@ -132,7 +161,15 @@ export async function POST(request) {
       );
     }
 
-    await connectDB();
+    try {
+      await connectDB();
+    } catch (err) {
+      console.error('[SCAN_STEP_ERROR]', 'db_connect', err);
+      return NextResponse.json(
+        { error: `Database connection failed: ${sanitizeErrorDetail(err)}` },
+        { status: 500 }
+      );
+    }
 
     // Step 2: Enforce daily rate limit (10 scans/day per user)
     const startOfToday = getUtcStartOfToday();
@@ -152,46 +189,75 @@ export async function POST(request) {
       );
     }
 
-    // Step 3: Parse & validate payload + image type/size
+    // Step 3: Parse & validate request payload + image type/size
     const body = await request.json().catch(() => null);
     if (!body) {
       return NextResponse.json(
-        { error: 'Invalid JSON request body.' },
+        { error: 'Validation failed: Invalid JSON request body.' },
         { status: 400 }
       );
     }
 
-    const parsed = ScanCreateSchema.safeParse(body);
+    const sanitizedBody = {
+      ...body,
+      ratios: sanitizeRatiosInput(body.ratios),
+    };
+
+    const parsed = ScanCreateSchema.safeParse(sanitizedBody);
     if (!parsed.success) {
       const firstIssue = parsed.error.issues[0];
+      const fieldPath = firstIssue?.path?.join('.');
+      console.error('[SCAN_STEP_ERROR]', 'request_validation', parsed.error);
       return NextResponse.json(
-        { error: firstIssue?.message || 'Invalid scan request payload.' },
+        {
+          error: `Validation failed: ${
+            fieldPath ? `${fieldPath} - ` : ''
+          }${firstIssue?.message || 'Invalid scan request payload.'}`,
+        },
         { status: 400 }
       );
     }
 
-    const { image, hairType, beardPreference, gender, ratios } = parsed.data;
+    const { image, hairType, beardPreference, gender } = parsed.data;
+    const normalizedRatios = sanitizeRatiosInput(parsed.data.ratios);
+
     const imageMatch = ALLOWED_MIME_REGEX.exec(image.trim());
     if (!imageMatch) {
       return NextResponse.json(
-        { error: 'Unsupported image format. Please upload a JPEG, PNG, or WebP photo.' },
+        {
+          error:
+            'Validation failed: Unsupported image format. Please upload a JPEG, PNG, or WebP photo.',
+        },
         { status: 400 }
       );
     }
 
-    const base64Payload = imageMatch[2];
+    const base64Payload = imageMatch[2].replace(/\s+/g, '');
     const estimatedBytes = Math.ceil((base64Payload.length * 3) / 4);
     if (estimatedBytes > MAX_IMAGE_BYTES) {
       return NextResponse.json(
-        { error: 'Image exceeds the 5 MB size limit. Please upload a smaller photo.' },
+        {
+          error:
+            'Validation failed: Image exceeds the 5 MB size limit. Please upload a smaller photo.',
+        },
         { status: 400 }
       );
     }
 
     // Step 4: Upload image to Cloudinary (never write to local disk)
-    const { secureUrl } = await uploadScanImage(image);
+    let secureUrl;
+    try {
+      const uploadRes = await uploadImage(image);
+      secureUrl = uploadRes.secureUrl;
+    } catch (err) {
+      console.error('[SCAN_STEP_ERROR]', 'cloudinary_upload', err);
+      return NextResponse.json(
+        { error: `Cloudinary upload failed: ${sanitizeErrorDetail(err)}` },
+        { status: 502 }
+      );
+    }
 
-    // Step 5: Run AI facial-geometry & grooming analysis with Zod validation
+    // Step 5: Run Gemini AI analysis + Zod output validation
     const effectiveProfile = {
       gender: gender || currentUser.gender,
       hairType: hairType || currentUser.hairType,
@@ -199,32 +265,60 @@ export async function POST(request) {
       preferredLanguage: currentUser.preferredLanguage,
     };
 
-    const normalizedRatios = {
-      forehead: ratios?.forehead ?? null,
-      cheekbone: ratios?.cheekbone ?? null,
-      jaw: ratios?.jaw ?? null,
-      lengthToWidth: ratios?.lengthToWidth ?? null,
-    };
+    let analysis;
+    let modelVersion;
+    try {
+      const aiResult = await analyzeFaceAndGrooming({
+        imageDataUri: image,
+        profile: effectiveProfile,
+        ratios: normalizedRatios,
+      });
+      analysis = aiResult.analysis;
+      modelVersion = aiResult.modelVersion;
+    } catch (err) {
+      if (err?.name === 'ZodError') {
+        console.error('[SCAN_STEP_ERROR]', 'zod_validation', err);
+        const issue = err.issues?.[0];
+        const path = issue?.path?.join('.');
+        return NextResponse.json(
+          {
+            error: `Validation failed: ${
+              path ? `${path} - ` : ''
+            }${issue?.message || 'AI output did not match expected schema.'}`,
+          },
+          { status: 502 }
+        );
+      }
 
-    const { analysis, modelVersion } = await analyzeFaceAndGrooming({
-      imageDataUri: image,
-      profile: effectiveProfile,
-      ratios: normalizedRatios,
-    });
+      console.error('[SCAN_STEP_ERROR]', 'ai_analysis', err);
+      return NextResponse.json(
+        { error: `AI analysis failed: ${sanitizeErrorDetail(err)}` },
+        { status: 502 }
+      );
+    }
 
     // Step 6: Persist scan in MongoDB strictly bound to currentUser.id
-    const savedScan = await Scan.create({
-      userId: currentUser.id,
-      imageUrl: secureUrl,
-      ratios: normalizedRatios,
-      faceShape: analysis.faceShape,
-      confidence: analysis.confidence,
-      proportionSummary: analysis.proportionSummary,
-      hairstyles: analysis.hairstyles,
-      beardOrStyling: analysis.beardOrStyling,
-      avoidStyles: analysis.avoidStyles,
-      modelVersion,
-    });
+    let savedScan;
+    try {
+      savedScan = await Scan.create({
+        userId: currentUser.id,
+        imageUrl: secureUrl,
+        ratios: normalizedRatios,
+        faceShape: analysis.faceShape,
+        confidence: analysis.confidence,
+        proportionSummary: analysis.proportionSummary,
+        hairstyles: analysis.hairstyles,
+        beardOrStyling: analysis.beardOrStyling,
+        avoidStyles: analysis.avoidStyles,
+        modelVersion,
+      });
+    } catch (err) {
+      console.error('[SCAN_STEP_ERROR]', 'mongodb_save', err);
+      return NextResponse.json(
+        { error: `Database save failed: ${sanitizeErrorDetail(err)}` },
+        { status: 500 }
+      );
+    }
 
     // Step 7: Return 201 Created with full diagnostic output
     return NextResponse.json(
@@ -239,17 +333,9 @@ export async function POST(request) {
       { status: 201 }
     );
   } catch (error) {
-    console.error('[SCANS_POST_ERROR]', error?.message);
-
-    if (error?.name === 'ZodError') {
-      return NextResponse.json(
-        { error: 'AI analysis returned an unexpected format. Please try scanning again.' },
-        { status: 502 }
-      );
-    }
-
+    console.error('[SCAN_STEP_ERROR]', 'unhandled', error);
     return NextResponse.json(
-      { error: 'Face scan analysis failed. Please check your photo and try again.' },
+      { error: `Scan failed: ${sanitizeErrorDetail(error)}` },
       { status: 500 }
     );
   }
