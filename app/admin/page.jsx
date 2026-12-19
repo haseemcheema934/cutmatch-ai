@@ -10,7 +10,12 @@ import {
 import connectDB from '@/lib/db';
 import User from '@/models/User';
 import Scan from '@/models/Scan';
-import { ADMIN_EMAIL, getCurrentUser, isAdminUser } from '@/lib/auth';
+import {
+  ADMIN_EMAIL,
+  getCurrentUser,
+  isAdminUser,
+  resolveEffectiveRole,
+} from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -172,10 +177,7 @@ export default async function AdminPage() {
               </thead>
               <tbody className="divide-y divide-white/5">
                 {recentUsers.map((u) => {
-                  const effectiveRole =
-                    u.role === 'admin' && u.email?.toLowerCase() === ADMIN_EMAIL
-                      ? 'admin'
-                      : 'user';
+                  const effectiveRole = resolveEffectiveRole(u);
                   return (
                     <tr key={u._id.toString()} className="text-slate-200">
                       <td className="py-3 pr-4 font-medium">{u.name}</td>

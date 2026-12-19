@@ -2,7 +2,12 @@ import { NextResponse } from 'next/server';
 import connectDB from '@/lib/db';
 import User from '@/models/User';
 import Scan from '@/models/Scan';
-import { ADMIN_EMAIL, getCurrentUser, isAdminUser } from '@/lib/auth';
+import {
+  ADMIN_EMAIL,
+  getCurrentUser,
+  isAdminUser,
+  resolveEffectiveRole,
+} from '@/lib/auth';
 
 function getUtcStartOfToday() {
   const now = new Date();
@@ -72,10 +77,7 @@ export async function GET() {
             id: u._id.toString(),
             name: u.name,
             email: u.email,
-            role:
-              u.role === 'admin' && u.email?.toLowerCase() === ADMIN_EMAIL
-                ? 'admin'
-                : 'user',
+            role: resolveEffectiveRole(u),
             createdAt: u.createdAt,
           })),
         },
