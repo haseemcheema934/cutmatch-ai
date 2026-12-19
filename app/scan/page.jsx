@@ -14,9 +14,12 @@ import {
   X,
   Lock,
   CheckCircle2,
+  Camera,
+  FolderOpen,
 } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
 import ScanResultsPanel from '@/components/ScanResultsPanel';
+import SelfieCameraCapture from '@/components/SelfieCameraCapture';
 
 const HAIR_OPTIONS = [
   { value: 'straight', label: 'Straight' },
@@ -95,6 +98,8 @@ export default function ScanPage() {
 
   const [isDragging, setIsDragging] = useState(false);
   const [compressedImage, setCompressedImage] = useState(null);
+  const [imageSource, setImageSource] = useState(null); // 'upload' | 'camera'
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [compressing, setCompressing] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [error, setError] = useState('');
@@ -138,11 +143,20 @@ export default function ScanPage() {
     try {
       const compressed = await compressImageOnCanvas(file, 1280, 0.85);
       setCompressedImage(compressed);
+      setImageSource('upload');
+      setCameraOpen(false);
     } catch (err) {
       setError(err.message || 'Failed to process image.');
     } finally {
       setCompressing(false);
     }
+  }, []);
+
+  const handleCameraCapture = useCallback((captured) => {
+    setError('');
+    setCompressedImage(captured);
+    setImageSource('camera');
+    setCameraOpen(false);
   }, []);
 
   const onDrop = (e) => {
@@ -282,6 +296,7 @@ export default function ScanPage() {
                   type="button"
                   onClick={() => {
                     setCompressedImage(null);
+                    setImageSource(null);
                     if (fileInputRef.current) fileInputRef.current.value = '';
                   }}
                   className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-red-300"
@@ -292,7 +307,14 @@ export default function ScanPage() {
               )}
             </div>
 
-            {!compressedImage ? (
+            {cameraOpen && !compressedImage ? (
+              <SelfieCameraCapture
+                onCapture={handleCameraCapture}
+                onCancel={() => setCameraOpen(false)}
+                maxWidth={1280}
+                quality={0.85}
+              />
+            ) : !compressedImage ? (
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -335,14 +357,53 @@ export default function ScanPage() {
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-black/50 px-3 py-2 font-mono text-[11px] text-slate-300">
                   <span className="inline-flex items-center gap-1 text-emerald-300">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Canvas Optimized
+                    {imageSource === 'camera' ? (
+                      <Camera className="h-3.5 w-3.5" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
+                    {imageSource === 'camera' ? 'Camera Selfie' : 'Canvas Optimized'}
                   </span>
                   <span className="tabular-nums">
                     {compressedImage.width}×{compressedImage.height}px ·{' '}
                     {compressedImage.approxKb} KB
                   </span>
                 </div>
+              </div>
+            )}
+
+            {/* Source toggle: browse files or take a live selfie */}
+            {!compressedImage && (
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCameraOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                  disabled={compressing}
+                  className="btn-secondary px-3 py-2 text-xs"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  Browse Files
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={cameraOpen}
+                  onClick={() => {
+                    setError('');
+                    setCameraOpen((open) => !open);
+                  }}
+                  disabled={compressing}
+                  className={`inline-flex items-center justify-center gap-2 rounded-full border px-3 py-2 text-xs font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
+                    cameraOpen
+                      ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200 shadow-glow-cyan'
+                      : 'border-white/15 bg-white/5 text-slate-100 hover:border-cyan-400/50 hover:bg-cyan-500/10'
+                  }`}
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  {cameraOpen ? 'Close Camera' : 'Take Selfie'}
+                </button>
               </div>
             )}
 
