@@ -46,21 +46,24 @@ export async function POST(request) {
       name,
       email: email.toLowerCase(),
       passwordHash,
+      role: 'user',
       ...(gender ? { gender } : {}),
       ...(hairType ? { hairType } : {}),
       ...(beardPreference ? { beardPreference } : {}),
       ...(preferredLanguage ? { preferredLanguage } : {}),
     });
 
+    const serialized = serializeUser(user);
     const token = await signToken({
       sub: user._id.toString(),
       email: user.email,
+      role: serialized.role,
     });
 
     const response = NextResponse.json(
       {
         message: 'Account created successfully.',
-        user: serializeUser(user),
+        user: serialized,
       },
       { status: 201 }
     );

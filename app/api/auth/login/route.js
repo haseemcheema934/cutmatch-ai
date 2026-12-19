@@ -43,15 +43,17 @@ export async function POST(request) {
       );
     }
 
+    const serialized = serializeUser(user);
     const token = await signToken({
       sub: user._id.toString(),
       email: user.email,
+      role: serialized.role,
     });
 
     const response = NextResponse.json(
       {
         message: 'Signed in successfully.',
-        user: serializeUser(user),
+        user: serialized,
       },
       { status: 200 }
     );

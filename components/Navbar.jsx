@@ -13,6 +13,7 @@ import {
   Menu,
   X,
   Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
 
@@ -28,6 +29,11 @@ export default function Navbar() {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+
+  const visibleLinks =
+    user?.role === 'admin'
+      ? [...NAV_LINKS, { href: '/admin', label: 'Admin', icon: ShieldCheck }]
+      : NAV_LINKS;
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -60,7 +66,7 @@ export default function Navbar() {
 
         {/* Desktop Nav */}
         <nav className="hidden md:flex items-center gap-1" aria-label="Primary">
-          {NAV_LINKS.map(({ href, label, icon: Icon }) => {
+          {visibleLinks.map(({ href, label, icon: Icon }) => {
             const active = pathname === href || pathname?.startsWith(`${href}/`);
             return (
               <Link
@@ -137,7 +143,7 @@ export default function Navbar() {
       {mobileOpen && (
         <div className="md:hidden border-t border-white/10 bg-[#0B0E14]/95 backdrop-blur-xl px-4 pb-5 pt-3">
           <nav className="flex flex-col gap-1.5">
-            {NAV_LINKS.map(({ href, label, icon: Icon }) => {
+            {visibleLinks.map(({ href, label, icon: Icon }) => {
               const active = pathname === href || pathname?.startsWith(`${href}/`);
               return (
                 <Link
